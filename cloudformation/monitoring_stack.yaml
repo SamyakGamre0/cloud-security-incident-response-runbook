@@ -1,0 +1,354 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Cloud Security Incident Response Monitoring & Automated Remediation Stack (NIST SP 800-61 Rev. 2).
+  Provisions SNS alerting, simulated drift test resources (S3 Bucket & Security Group),
+  least-privilege Lambda remediation IAM role, remediation Lambda targets, and EventBridge
+  detection rules for public S3 exposure and 0.0.0.0/0 Security Group ingress drift.
+
+Parameters:
+  NotificationEmail:
+    Type: String
+    Description: Email address for critical P1 security incident SNS alerts.
+    AllowedPattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+    ConstraintDescription: Must be a valid email address.
+
+  EnvironmentName:
+    Type: String
+    Default: Production
+    AllowedValues:
+      - Production
+      - Staging
+      - Development
+      - Simulation
+    Description: Deployment environment tag applied to monitoring and remediation resources.
+
+Resources:
+  # ============================================================================
+  # 1. Alerting & Notifications (SNS)
+  # ============================================================================
+  SecurityAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${EnvironmentName}-security-alerts-topic"
+      DisplayName: "Cloud Security IR Alerts"
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Purpose
+          Value: IncidentResponseAlerting
+
+  SecurityAlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref SecurityAlertsTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  SecurityAlertsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref SecurityAlertsTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEventBridgePublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref SecurityAlertsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # ============================================================================
+  # 2. Vulnerable Resources for Controlled Drift Simulation
+  # ============================================================================
+  AuditTestBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      # Bucket names must be globally unique and strictly lowercase
+      BucketName: !Sub "audit-test-bucket-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        IgnorePublicAcls: false
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Purpose
+          Value: PolicyDriftSimulation
+        - Key: DataClassification
+          Value: Restricted
+
+  VulnerableSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "${EnvironmentName}-vulnerable-drift-sg"
+      GroupDescription: "Simulated Security Group attached to the default VPC for testing ingress drift"
+      # Omitting VpcId attaches the Security Group to the account's default VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.0.0/8
+          Description: "Baseline internal corporate HTTPS access prior to drift simulation"
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-vulnerable-drift-sg"
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Purpose
+          Value: IngressDriftSimulation
+
+  # ============================================================================
+  # 3. Least-Privilege IAM Role for Automated Remediation Lambdas
+  # ============================================================================
+  LambdaSecurityRemediationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${EnvironmentName}-lambda-security-remediation-role"
+      Description: "Least-privilege execution role for automated S3 and Security Group incident containment Lambdas"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowLambdaAssumeRole
+            Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LeastPrivilegeIncidentRemediationPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: S3PublicExposureContainment
+                Effect: Allow
+                Action:
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:GetBucketPolicy
+                  - s3:DeleteBucketPolicy
+                Resource: !Sub "arn:${AWS::Partition}:s3:::*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceAccount: !Ref AWS::AccountId
+              - Sid: EC2SecurityGroupDescribe
+                Effect: Allow
+                Action:
+                  - ec2:DescribeSecurityGroups
+                Resource: "*"
+              - Sid: EC2SecurityGroupIngressRevocation
+                Effect: Allow
+                Action:
+                  - ec2:RevokeSecurityGroupIngress
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+              - Sid: CloudWatchLogsWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${EnvironmentName}-*:*"
+              - Sid: PublishIncidentAlerts
+                Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref SecurityAlertsTopic
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Framework
+          Value: NIST-SP-800-61-Rev2
+
+  # ============================================================================
+  # 4. Automated Remediation Lambda Targets
+  # ============================================================================
+  S3RemediationLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${EnvironmentName}-s3-public-exposure-remediator"
+      Description: "Automated Phase 3 containment for public S3 bucket drift"
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaSecurityRemediationRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref SecurityAlertsTopic
+          ENVIRONMENT: !Ref EnvironmentName
+      Code:
+        ZipFile: |
+          import json
+          import os
+          import boto3
+
+          def lambda_handler(event, context):
+              # Placeholder bootstrap handler; deploy full package from lambda/
+              print("Received S3 security event:", json.dumps(event))
+              return {"statusCode": 200, "status": "bootstrap_invoked"}
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: RunbookID
+          Value: IR-AWS-S3-001
+
+  SGRemediationLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${EnvironmentName}-sg-ingress-remediator"
+      Description: "Automated Phase 3 containment for 0.0.0.0/0 Security Group ingress drift"
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaSecurityRemediationRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref SecurityAlertsTopic
+          ENVIRONMENT: !Ref EnvironmentName
+      Code:
+        ZipFile: |
+          import json
+          import os
+          import boto3
+
+          def lambda_handler(event, context):
+              # Placeholder bootstrap handler; deploy full package from lambda/
+              print("Received EC2 SG ingress event:", json.dumps(event))
+              return {"statusCode": 200, "status": "bootstrap_invoked"}
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: RunbookID
+          Value: IR-AWS-EC2-001
+
+  # ============================================================================
+  # 5. EventBridge Detection Rules & Targets (Lambda + SNS)
+  # ============================================================================
+  S3PublicExposureRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${EnvironmentName}-detect-s3-public-exposure"
+      Description: "Detects PutBucketPublicAccessBlock or PutBucketPolicy CloudTrail API calls"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventSource:
+            - s3.amazonaws.com
+          eventName:
+            - PutBucketPublicAccessBlock
+            - PutBucketPolicy
+      Targets:
+        - Id: S3RemediationLambdaTarget
+          Arn: !GetAtt S3RemediationLambda.Arn
+        - Id: S3SecurityAlertsSNSTarget
+          Arn: !Ref SecurityAlertsTopic
+          InputTransformer:
+            InputPathsMap:
+              account: $.account
+              region: $.region
+              time: $.time
+              eventName: $.detail.eventName
+              bucketName: $.detail.requestParameters.bucketName
+              principalArn: $.detail.userIdentity.arn
+              sourceIp: $.detail.sourceIPAddress
+            InputTemplate: >-
+              "[P1 CRITICAL] S3 Policy/Public Access Drift Detected | Account: <account> | Region: <region> | Time: <time> | API: <eventName> | Bucket: <bucketName> | Principal: <principalArn> | SourceIP: <sourceIp>"
+
+  S3RemediationLambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref S3RemediationLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt S3PublicExposureRule.Arn
+
+  SGPermissiveIngressRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${EnvironmentName}-detect-sg-open-ingress"
+      Description: "Detects AuthorizeSecurityGroupIngress CloudTrail API calls with CIDR 0.0.0.0/0"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.ec2
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventSource:
+            - ec2.amazonaws.com
+          eventName:
+            - AuthorizeSecurityGroupIngress
+          requestParameters:
+            $or:
+              - ipPermissions:
+                  items:
+                    ipRanges:
+                      items:
+                        cidrIp:
+                          - "0.0.0.0/0"
+              - cidrIp:
+                  - "0.0.0.0/0"
+      Targets:
+        - Id: SGRemediationLambdaTarget
+          Arn: !GetAtt SGRemediationLambda.Arn
+        - Id: SGSecurityAlertsSNSTarget
+          Arn: !Ref SecurityAlertsTopic
+          InputTransformer:
+            InputPathsMap:
+              account: $.account
+              region: $.region
+              time: $.time
+              eventName: $.detail.eventName
+              groupId: $.detail.requestParameters.groupId
+              principalArn: $.detail.userIdentity.arn
+              sourceIp: $.detail.sourceIPAddress
+            InputTemplate: >-
+              "[P1 CRITICAL] Permissive Security Group Ingress (0.0.0.0/0) Detected | Account: <account> | Region: <region> | Time: <time> | API: <eventName> | SecurityGroup: <groupId> | Principal: <principalArn> | SourceIP: <sourceIp>"
+
+  SGRemediationLambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SGRemediationLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SGPermissiveIngressRule.Arn
+
+Outputs:
+  SecurityAlertsTopicArn:
+    Description: ARN of the SNS topic for critical security incident alerts.
+    Value: !Ref SecurityAlertsTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-SecurityAlertsTopicArn"
+
+  RemediationRoleArn:
+    Description: ARN of the least-privilege IAM role used by remediation Lambda functions.
+    Value: !GetAtt LambdaSecurityRemediationRole.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-RemediationRoleArn"
+
+  TestBucketName:
+    Description: Name of the S3 bucket provisioned for policy drift simulation.
+    Value: !Ref AuditTestBucket
+    Export:
+      Name: !Sub "${AWS::StackName}-TestBucketName"
+
+  VulnerableSecurityGroupId:
+    Description: ID of the Security Group attached to the default VPC for ingress drift simulation.
+    Value: !Ref VulnerableSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-VulnerableSecurityGroupId"
