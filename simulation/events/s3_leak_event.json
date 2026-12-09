@@ -1,0 +1,57 @@
+{
+  "version": "0",
+  "id": "a1b2c3d4-5678-90ab-cdef-111122223333",
+  "detail-type": "AWS API Call via CloudTrail",
+  "source": "aws.s3",
+  "account": "123456789012",
+  "time": "2026-12-09T17:15:42Z",
+  "region": "us-east-1",
+  "resources": [],
+  "detail": {
+    "eventVersion": "1.09",
+    "userIdentity": {
+      "type": "AssumedRole",
+      "principalId": "AROAEXAMPLEID123456:unauthorized-contractor",
+      "arn": "arn:aws:sts::123456789012:assumed-role/ContractorReadOnlyRole/unauthorized-contractor",
+      "accountId": "123456789012",
+      "accessKeyId": "ASIAEXAMPLEKEY123456",
+      "sessionContext": {
+        "sessionIssuer": {
+          "type": "Role",
+          "principalId": "AROAEXAMPLEID123456",
+          "arn": "arn:aws:iam::123456789012:role/ContractorReadOnlyRole",
+          "accountId": "123456789012",
+          "userName": "ContractorReadOnlyRole"
+        },
+        "attributes": {
+          "creationDate": "2026-12-09T17:10:00Z",
+          "mfaAuthenticated": "false"
+        }
+      }
+    },
+    "eventTime": "2026-12-09T17:15:42Z",
+    "eventSource": "s3.amazonaws.com",
+    "eventName": "PutBucketPublicAccessBlock",
+    "awsRegion": "us-east-1",
+    "sourceIPAddress": "198.51.100.77",
+    "userAgent": "aws-cli/2.17.0 Python/3.12.4 Linux/6.8.0",
+    "requestParameters": {
+      "bucketName": "audit-test-bucket-123456789012-us-east-1",
+      "PublicAccessBlockConfiguration": {
+        "xmlns": "http://s3.amazonaws.com/doc/2006-03-01/",
+        "BlockPublicAcls": false,
+        "IgnorePublicAcls": false,
+        "BlockPublicPolicy": false,
+        "RestrictPublicBuckets": false
+      },
+      "publicAccessBlock": ""
+    },
+    "responseElements": null,
+    "requestID": "EXAMPLE987654321",
+    "eventID": "f0e1d2c3-b4a5-6789-0123-456789abcdef",
+    "readOnly": false,
+    "eventType": "AwsApiCall",
+    "managementEvent": true,
+    "recipientAccountId": "123456789012"
+  }
+}

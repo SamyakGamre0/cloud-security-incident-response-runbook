@@ -1,0 +1,59 @@
+{
+  "version": "0",
+  "id": "b2c3d4e5-6789-01ab-cdef-444455556666",
+  "detail-type": "AWS API Call via CloudTrail",
+  "source": "aws.ec2",
+  "account": "123456789012",
+  "time": "2026-12-09T17:18:10Z",
+  "region": "us-east-1",
+  "resources": [],
+  "detail": {
+    "eventVersion": "1.09",
+    "userIdentity": {
+      "type": "IAMUser",
+      "principalId": "AIDAEXAMPLEUSER98765",
+      "arn": "arn:aws:iam::123456789012:user/dev-engineer-jdoe",
+      "accountId": "123456789012",
+      "accessKeyId": "AKIAEXAMPLEKEY987654",
+      "userName": "dev-engineer-jdoe"
+    },
+    "eventTime": "2026-12-09T17:18:10Z",
+    "eventSource": "ec2.amazonaws.com",
+    "eventName": "AuthorizeSecurityGroupIngress",
+    "awsRegion": "us-east-1",
+    "sourceIPAddress": "203.0.113.42",
+    "userAgent": "console.ec2.amazonaws.com",
+    "requestParameters": {
+      "groupId": "sg-0a1b2c3d4e5f67890",
+      "ipPermissions": {
+        "items": [
+          {
+            "ipProtocol": "tcp",
+            "fromPort": 22,
+            "toPort": 22,
+            "groups": {},
+            "ipRanges": {
+              "items": [
+                {
+                  "cidrIp": "0.0.0.0/0",
+                  "description": "Temporary SSH debug access"
+                }
+              ]
+            },
+            "ipv6Ranges": {},
+            "prefixListIds": {}
+          }
+        ]
+      }
+    },
+    "responseElements": {
+      "requestId": "ec2-req-12345678",
+      "_return": true
+    },
+    "eventID": "0a1b2c3d-4e5f-6789-abcd-ef0123456789",
+    "readOnly": false,
+    "eventType": "AwsApiCall",
+    "managementEvent": true,
+    "recipientAccountId": "123456789012"
+  }
+}
